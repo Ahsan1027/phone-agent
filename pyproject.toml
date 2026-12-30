@@ -1,0 +1,42 @@
+[project]
+name = "phone-agent"
+version = "0.1.0"
+description = "AI agent that operates Android phones over ADB: reads the screen, picks one allowed action, checks the result. One worker per phone, with retries, logs, approvals and a dashboard."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Ahsan Khalid" }]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.17.0",
+    "fastapi>=0.165.2",
+    "python-dotenv>=1.2.4",
+    "uvicorn>=0.55.0",
+]
+
+[project.scripts]
+phone-agent = "phone_agent.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.13,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# The dashboard page and the sample phone dump are long strings by nature.
+"src/phone_agent/web.py" = ["E501"]
+"tests/helpers.py" = ["E501"]
