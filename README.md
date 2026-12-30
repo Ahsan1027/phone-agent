@@ -17,6 +17,23 @@ Result: done
 Steps: 6, tokens: 9956 in, 638 out
 ```
 
+The same run on a real phone (Samsung Galaxy S25 Ultra over USB, Calculator app only):
+
+```
+$ phone-agent run "Open the Calculator app, work out 128 times 46, and tell me the result." \
+    --allow com.sec.android.app.popupcalculator
+Phone: SM-S938B (android)
+   1. open_app (package='com.sec.android.app.popupcalculator') -> ok
+   2. type_text [4] "Calculator input field" (text='128×46', clear_first=True) -> invalid: text must be plain ASCII ...
+   3. type_text [4] "Calculator input field" (text='128*46', clear_first=True) -> ok
+   4. tap [22] "=" -> ok
+   5. done (success=True) -> ok: 128 times 46 is 5,888, as shown in the Calculator app.
+Result: done
+```
+
+Step 2 shows a guard rail at work: the step was refused in code, the model was told why, and it
+fixed the step by itself.
+
 ## How it works
 
 There are three layers. Each one can be swapped without touching the others.
@@ -42,7 +59,8 @@ in code before it reaches the phone.
 **3. Control** (`farm.py`, `web.py`)
 One queue of jobs and one worker thread per phone. Every job starts from the home screen. Every
 step is written to a log file with a picture of the result. A small dashboard shows each phone,
-its current job, every step, and has a stop button per phone.
+its current job, every step, and has a stop button per phone. A job can go to any free phone or
+to one chosen phone.
 
 ## Guard rails
 
@@ -66,6 +84,7 @@ This is built for testing, QA and back office work on your own devices and your 
 
 ## Failures and retries
 
+- An app that is not installed, or text the phone can not type, is refused and told to the model.
 - A phone that stops answering raises a device error. The job goes back to the queue and any
   free phone can take it, up to three attempts.
 - A model call that fails (rate limit, network) is tried again inside the job, up to three times.
@@ -100,6 +119,9 @@ uv run phone-agent web --adb --sim 2 --allow com.android.settings
 Add `--vision` to also send the screenshot to the model. By default it reads the UI tree only,
 which is cheaper and faster.
 
+Tested on a Samsung Galaxy S25 Ultra over USB. On Samsung phones, Auto Blocker must be off before
+USB debugging can be turned on.
+
 ## The simulated phone
 
 `sim.py` is a small fake phone with a home screen, a Notes app and a Settings app. It is not
@@ -111,7 +133,7 @@ retries.
 ## Tests
 
 ```bash
-uv run pytest        # 59 tests, about 6 seconds, no phone and no API key needed
+uv run pytest        # 69 tests, about 7 seconds, no phone and no API key needed
 uv run ruff check .
 ```
 

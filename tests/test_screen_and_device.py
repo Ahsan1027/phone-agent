@@ -122,3 +122,49 @@ def test_list_devices():
         ("emulator-5554", "device"),
         ("R58M123", "unauthorized"),
     ]
+
+
+SAMSUNG_ROW = (
+    '<hierarchy rotation="0"><node index="0" text="" resource-id="" class="android.widget.FrameLayout" '
+    'package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" '
+    'enabled="true" scrollable="false" focused="false" bounds="[0,0][1080,2340]">'
+    '<node index="0" text="" resource-id="" class="android.widget.LinearLayout" '
+    'package="com.android.settings" '
+    'content-desc="" checkable="false" checked="false" clickable="true" enabled="true" scrollable="false" '
+    'focused="false" bounds="[0,300][1080,480]">'
+    '<node index="0" text="USB debugging" resource-id="android:id/title" class="android.widget.TextView" '
+    'package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" '
+    'enabled="true" scrollable="false" focused="false" bounds="[60,320][800,380]" />'
+    '<node index="1" text="Debug mode when USB is connected" resource-id="android:id/summary" '
+    'class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" '
+    'checked="false" clickable="false" enabled="true" scrollable="false" focused="false" '
+    'bounds="[60,390][800,450]" />'
+    '<node index="2" text="" resource-id="android:id/switch_widget" class="android.widget.Switch" '
+    'package="com.android.settings" content-desc="" checkable="true" checked="true" clickable="true" '
+    'enabled="true" scrollable="false" focused="false" bounds="[880,340][1040,440]" />'
+    "</node>"
+    '<node index="1" text="Reset options" resource-id="" class="android.widget.TextView" '
+    'package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" '
+    'enabled="true" scrollable="false" focused="false" bounds="[60,600][800,660]" />'
+    "</node></hierarchy>"
+)
+
+
+def test_rows_and_switches_without_words_borrow_them():
+    screen = parse_ui_dump(SAMSUNG_ROW)
+    assert screen.as_text().splitlines()[1:] == [
+        '[1] LinearLayout "USB debugging - Debug mode when USB is connected" (clickable)',
+        '[2] Switch "USB debugging - Debug mode when USB is connected" (clickable, checked)',
+        '[3] TextView "Reset options"',
+    ]
+    assert screen.get(2).label.startswith("USB debugging")
+
+
+def test_phone_name_is_model_plus_end_of_serial():
+    from phone_agent.device import adb_model_name
+
+    assert (
+        adb_model_name("R58M12345678", FakeAdb({"getprop ro.product.model": b"SM-S938B\n"}))
+        == "SM-S938B ..5678"
+    )
+    assert AdbDevice("abc", runner=FakeAdb()).name == "abc"

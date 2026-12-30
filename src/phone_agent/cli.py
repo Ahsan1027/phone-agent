@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from .actions import Action, Policy
 from .agent import Step, run_task
-from .device import AdbDevice, Device, DeviceError, list_adb_devices
+from .device import AdbDevice, Device, DeviceError, adb_model_name, list_adb_devices
 from .screen import Element
 from .sim import NOTES, SETTINGS, SimDevice
 
@@ -60,8 +60,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not serial:
             print("No Android phone is connected. Connect one, pass --device, or use --sim.")
             return 1
-        device = AdbDevice(serial)
-    print(f"Phone: {device.serial} ({device.kind})\nTask: {args.task}")
+        device = AdbDevice(serial, name=adb_model_name(serial))
+    print(f"Phone: {device.name} ({device.kind})\nTask: {args.task}")
     try:
         result = run_task(
             device, args.task, ClaudePlanner(), _policy(args, args.sim),
@@ -83,9 +83,10 @@ def cmd_web(args: argparse.Namespace) -> int:
     from .planner import ClaudePlanner
     from .web import create_app
 
-    devices: list[Device] = (
-        [AdbDevice(s) for s, state in list_adb_devices() if state == "device"] if args.adb else []
-    )
+    devices: list[Device] = []
+    if args.adb:
+        ready = [serial for serial, state in list_adb_devices() if state == "device"]
+        devices += [AdbDevice(serial, name=adb_model_name(serial)) for serial in ready]
     devices += [SimDevice(serial=f"sim-{i + 1}", delay=0.4) for i in range(args.sim)]
     if not devices:
         print("No phones. Use --sim 3 for simulated phones, or --adb with a phone connected.")
@@ -100,7 +101,7 @@ def cmd_web(args: argparse.Namespace) -> int:
         settle=0.2 if simulated_only else 0.8,
     )
     farm.start()
-    print(f"{len(devices)} phone(s): " + ", ".join(f"{d.serial} ({d.kind})" for d in devices))
+    print(f"{len(devices)} phone(s): " + ", ".join(f"{d.name} ({d.kind})" for d in devices))
     try:
         uvicorn.run(create_app(farm), host="127.0.0.1", port=args.port, log_level="warning")
     finally:

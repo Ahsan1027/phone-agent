@@ -23,6 +23,7 @@ class DeviceError(RuntimeError):
 
 class Device(Protocol):
     serial: str
+    name: str
     kind: str  # "android" or "simulated"
 
     def screen(self) -> Screen: ...
@@ -70,8 +71,16 @@ class AdbDevice:
 
     kind = "android"
 
-    def __init__(self, serial: str, runner: Runner = _run, adb: str = "adb", timeout: float = 20.0):
+    def __init__(
+        self,
+        serial: str,
+        runner: Runner = _run,
+        adb: str = "adb",
+        timeout: float = 20.0,
+        name: str | None = None,
+    ):
         self.serial = serial
+        self.name = name or serial  # what people see on the dashboard
         self._runner = runner
         self._adb = adb
         self._timeout = timeout
@@ -140,7 +149,7 @@ class AdbDevice:
             raise ValueError(f"not a package name: {package}")
         out = self._shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1")
         if "No activities found" in out:
-            raise DeviceError(f"{self.serial}: app {package} is not installed")
+            raise ValueError(f"app {package} is not installed on this phone")
 
     def size(self) -> tuple[int, int]:
         if self._size is None:
@@ -166,3 +175,10 @@ def list_adb_devices(runner: Runner = _run, adb: str = "adb") -> list[tuple[str,
         if len(parts) >= 2 and not line.startswith("*"):
             found.append((parts[0], parts[1]))
     return found
+
+
+def adb_model_name(serial: str, runner: Runner = _run, adb: str = "adb") -> str:
+    """A friendly name for a phone: its model plus the last 4 characters of its serial."""
+    done = runner([adb, "-s", serial, "shell", "getprop ro.product.model"], 10.0)
+    model = done.stdout.decode(errors="replace").strip() if done.returncode == 0 else ""
+    return f"{model or 'Android'} ..{serial[-4:]}"

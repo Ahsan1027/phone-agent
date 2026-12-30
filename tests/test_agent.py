@@ -176,3 +176,37 @@ def test_each_step_picture_shows_the_result_of_that_step():
     run(SimDevice(), ADD_NOTE, on_step=lambda step, shot: pictures.append(shot[0].decode()))
     assert "com.sim.notes" in pictures[0]  # after "tap Notes" the picture already shows the Notes app
     assert "Groceries" in pictures[2]  # after typing the title, the picture shows it
+
+
+def test_a_row_that_borrows_a_risky_word_also_needs_approval():
+    from test_screen_and_device import SAMSUNG_ROW
+
+    from phone_agent.screen import parse_ui_dump
+
+    xml = SAMSUNG_ROW.replace("USB debugging", "Factory data reset")
+    screen = parse_ui_dump(xml)
+    assert Policy().needs_approval(Action("tap", {"element_id": 1}), screen) is not None
+
+
+def test_text_the_phone_can_not_type_is_refused_before_it_reaches_the_phone():
+    device = SimDevice(app=NOTES)
+    script = [
+        by_label("tap", "New note"),
+        by_label("type_text", "Title", text="128×46", clear_first=False),
+        done(),
+    ]
+    result, planner = run(device, script)
+    assert result.steps[1].outcome == "invalid" and "plain ASCII" in result.steps[1].detail
+    assert "type 128×46" not in device.log
+
+
+def test_an_app_that_is_not_installed_is_told_to_the_model_not_retried():
+    device = SimDevice()
+    policy = Policy(allowed_packages=(NOTES, "com.example.missing"))
+    script = [
+        Action("open_app", {"package": "com.example.missing"}),
+        done(success=False, summary="no such app"),
+    ]
+    result, planner = run(device, script, policy=policy)
+    assert result.steps[0].outcome == "invalid" and "not installed" in result.steps[0].detail
+    assert result.status == "failed"

@@ -50,6 +50,10 @@ class SimDevice:
     )
     fail_next: int = 0  # the next N screen reads fail (used by tests)
 
+    @property
+    def name(self) -> str:
+        return self.serial
+
     def __post_init__(self) -> None:
         self._rng = random.Random(self.seed)
         self._editing = False
@@ -312,7 +316,7 @@ class SimDevice:
         self._work()
         self.log.append(f"open {package}")
         if package not in (NOTES, SETTINGS, LAUNCHER):
-            raise DeviceError(f"{self.serial}: app {package} is not installed")
+            raise ValueError(f"app {package} is not installed on this phone")
         self.app, self._editing, self._message = package, False, ""
 
     def size(self) -> tuple[int, int]:

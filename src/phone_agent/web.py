@@ -16,6 +16,7 @@ MEDIA = {".png": "image/png", ".svg": "image/svg+xml"}
 class NewJob(BaseModel):
     task: str = Field(min_length=3, max_length=500)
     copies: int = Field(default=1, ge=1, le=20)
+    device: str | None = Field(default=None, max_length=100)
 
 
 def create_app(farm: Farm) -> FastAPI:
@@ -32,7 +33,9 @@ def create_app(farm: Farm) -> FastAPI:
 
     @app.post("/api/jobs")
     def add_job(body: NewJob) -> dict:
-        jobs = [farm.submit(body.task) for _ in range(body.copies)]
+        if body.device and body.device not in farm.devices:
+            raise HTTPException(404, "no such phone")
+        jobs = [farm.submit(body.task, body.device or None) for _ in range(body.copies)]
         return {"jobs": [job.id for job in jobs]}
 
     @app.post("/api/devices/{serial}/stop")
@@ -69,6 +72,7 @@ PAGE = """<!doctype html>
   h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 22px 0 8px; }
   .muted { color: var(--muted); } .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   input[type=text] { flex: 1; min-width: 280px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  select { padding: 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: transparent; color: inherit; }
   input[type=number] { width: 64px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
   button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; font: inherit; cursor: pointer; }
   button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
@@ -79,6 +83,7 @@ PAGE = """<!doctype html>
   .done { color: var(--ok); border-color: var(--ok); } .failed, .stuck, .max_steps { color: var(--bad); border-color: var(--bad); }
   .waiting_approval, .stopped { color: var(--warn); border-color: var(--warn); }
   table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td:first-child code { white-space: nowrap; }
   ol { margin: 6px 0 0; padding-left: 20px; } li { margin: 2px 0; } code { font-size: 13px; }
   .approve { border: 1px solid var(--warn); border-radius: 8px; padding: 8px; margin-top: 8px; }
 </style></head><body>
@@ -87,6 +92,7 @@ PAGE = """<!doctype html>
 <h2>New job</h2>
 <form class="row" id="form">
   <input type="text" id="task" placeholder="Example: open Notes and add a note titled Groceries with body Milk and eggs" required>
+  <select id="device" aria-label="Which phone"><option value="">Any free phone</option></select>
   <label class="muted">copies <input type="number" id="copies" value="1" min="1" max="20"></label>
   <button class="primary">Add to queue</button>
 </form>
@@ -97,13 +103,14 @@ PAGE = """<!doctype html>
 <tbody id="jobs"></tbody></table>
 <script>
 const $ = id => document.getElementById(id);
-const [task, copies, queued, phones, jobs] = ["task", "copies", "queued", "phones", "jobs"].map($);
+const [task, copies, device, queued, phones, jobs] = ["task", "copies", "device", "queued", "phones", "jobs"].map($);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const post = (url, body) => fetch(url, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body || {})});
 $("form").addEventListener("submit", async e => {
   e.preventDefault();
-  await post("/api/jobs", {task: task.value, copies: Number(copies.value) || 1});
-  task.value = ""; refresh();
+  const body = {task: task.value, copies: Number(copies.value) || 1, device: device.value || null};
+  task.value = "";  // clear at once, so text typed while the request runs is not wiped
+  await post("/api/jobs", body); refresh();
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("button[data-url]"); if (!b) return;
@@ -112,13 +119,18 @@ document.addEventListener("click", async e => {
 async function refresh() {
   const s = await (await fetch("/api/state")).json();
   const byId = Object.fromEntries(s.jobs.map(j => [j.id, j]));
+  if (device.options.length !== s.devices.length + 1) {
+    const chosen = device.value;
+    device.innerHTML = '<option value="">Any free phone</option>' + s.devices.map(d => `<option value="${esc(d.serial)}">Only ${esc(d.name)}</option>`).join("");
+    device.value = chosen;
+  }
   queued.textContent = s.queued ? `(${s.queued} waiting in the queue)` : "";
   phones.innerHTML = s.devices.map(d => {
-    const j = byId[d.job]; const last = j && j.steps.filter(x => x.screenshot).slice(-1)[0];
-    return `<div class="card"><div class="row"><b>${esc(d.serial)}</b><span class="tag">${esc(d.kind)}</span>
+    const j = byId[d.job];
+    return `<div class="card"><div class="row"><b>${esc(d.name)}</b><span class="tag">${esc(d.kind)}</span>
       <span class="tag ${d.status === "busy" ? "waiting_approval" : ""}">${esc(d.status)}</span></div>
       <div class="muted">${j ? esc(j.id) + ": " + esc(j.task) : "no job"}${d.errors ? " · device errors: " + d.errors : ""}</div>
-      ${last ? `<img src="/runs/${esc(last.screenshot)}" alt="screen of ${esc(d.serial)}">` : ""}
+      ${d.screenshot ? `<img src="/runs/${esc(d.screenshot)}" alt="screen of ${esc(d.name)}">` : ""}
       ${j && j.pending ? `<div class="approve">Waiting for you. The agent wants to: <code>${esc(j.pending.action)}</code><div class="row" style="margin-top:6px">
         <button class="primary" data-url="/api/jobs/${esc(j.id)}/approve">Approve</button><button data-url="/api/jobs/${esc(j.id)}/deny">Deny</button></div></div>` : ""}
       ${d.status === "busy" ? `<div style="margin-top:8px"><button data-url="/api/devices/${encodeURIComponent(d.serial)}/stop">Stop this phone</button></div>` : ""}
@@ -126,7 +138,7 @@ async function refresh() {
   jobs.innerHTML = s.jobs.map(j => `<tr><td><code>${esc(j.id)}</code></td>
     <td>${esc(j.task)}${j.summary ? `<div class="muted">${esc(j.summary)}</div>` : ""}
       <ol>${j.steps.map(x => `<li value="${x.number}"><code>${esc(x.action)}</code> → ${esc(x.outcome)}${x.detail ? ": " + esc(x.detail) : ""}</li>`).join("")}</ol></td>
-    <td>${esc(j.device)}${j.attempts > 1 ? `<div class="muted">attempt ${j.attempts}</div>` : ""}</td>
+    <td>${esc(j.device_name)}${j.attempts > 1 ? `<div class="muted">attempt ${j.attempts}</div>` : ""}</td>
     <td><span class="tag ${esc(j.status)}">${esc(j.status.replace("_", " "))}</span></td>
     <td class="muted">${j.input_tokens} in<br>${j.output_tokens} out</td></tr>`).join("");
 }

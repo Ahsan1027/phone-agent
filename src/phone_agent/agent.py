@@ -191,7 +191,11 @@ def run_task(
             record(make("denied", f'a person did not approve the tap on "{risky.label}"'), shot)
             continue
 
-        execute(action, screen, device)
+        try:
+            execute(action, screen, device)
+        except ValueError as exc:  # the phone can not do this, for example the app is not installed
+            record(make("invalid", str(exc)), shot)
+            continue
         time.sleep(settle)
         after = device.screen()
         changed = after.fingerprint() != screen.fingerprint()

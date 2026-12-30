@@ -41,8 +41,9 @@ class Policy:
     max_steps: int = 25
     # A tap on anything whose label holds one of these words needs a person to approve it.
     confirm_words: tuple[str, ...] = (
-        "pay", "buy", "purchase", "order", "delete", "remove", "reset", "erase",
-        "uninstall", "send", "post", "publish",
+        "pay", "buy", "purchase", "order", "delete", "remove", "reset", "erase", "wipe", "format",
+        "factory", "uninstall", "revoke", "forget", "unpair", "restart", "reboot", "logout",
+        "send", "post", "publish",
     )  # fmt: skip
 
     def package_allowed(self, package: str) -> bool:
@@ -134,6 +135,10 @@ def validate(action: Action, screen: Screen, policy: Policy) -> None:
             text = args.get("text", "")
             if not isinstance(text, str) or len(text) > MAX_TEXT:
                 raise InvalidAction(f"text must be a string of at most {MAX_TEXT} characters")
+            if not text.isascii():
+                raise InvalidAction(
+                    "text must be plain ASCII letters, digits and symbols (for example use * not ×)"
+                )
     elif action.name == "scroll" and args.get("direction") not in ("down", "up"):
         raise InvalidAction("direction must be down or up")
     elif action.name == "press_key" and args.get("key") not in KEYCODES:

@@ -26,6 +26,7 @@ class Element:
     checkable: bool = False
     checked: bool = False
     focused: bool = False
+    hint: str = ""  # words borrowed from inside the element or from its row, when it has none
 
     @property
     def center(self) -> tuple[int, int]:
@@ -35,13 +36,13 @@ class Element:
     @property
     def label(self) -> str:
         """The best name for this element: its text, else its description, else its id."""
-        return self.text or self.desc or self.resource_id.rsplit("/", 1)[-1]
+        return self.text or self.desc or self.hint or self.resource_id.rsplit("/", 1)[-1]
 
     def describe(self) -> str:
         kind = self.cls.rsplit(".", 1)[-1] or "View"
         parts = [f"[{self.id}] {kind}"]
-        if self.text:
-            parts.append(f'"{self.text}"')
+        if self.text or self.hint:
+            parts.append(f'"{self.text or self.hint}"')
         if self.desc and self.desc != self.text:
             parts.append(f'desc="{self.desc}"')
         flags = []
@@ -85,7 +86,7 @@ class Screen:
         raw = (
             self.package
             + "|"
-            + "|".join(f"{e.cls}:{e.text}:{e.desc}:{e.checked}:{e.bounds}" for e in self.elements)
+            + "|".join(f"{e.cls}:{e.text}:{e.desc}:{e.hint}:{e.checked}:{e.bounds}" for e in self.elements)
         )
         return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
@@ -94,10 +95,27 @@ def _flag(node: ET.Element, name: str) -> bool:
     return node.get(name, "false") == "true"
 
 
+def _inner_texts(node: ET.Element, limit: int = 2) -> list[str]:
+    """The first few texts found inside a node, in screen order."""
+    found: list[str] = []
+    for child in node.iter("node"):
+        if child is node:
+            continue
+        value = (child.get("text", "") or child.get("content-desc", "")).strip()
+        if value and value not in found:
+            found.append(value)
+            if len(found) == limit:
+                break
+    return found
+
+
 def parse_ui_dump(xml: str) -> Screen:
     """Parse the XML that `uiautomator dump` writes.
 
     Only elements that carry text or can be used are kept, so the list stays small.
+    On real phones a row is often a clickable box with the words in child nodes, and a
+    switch often has no words of its own. So a box with no label borrows the words inside
+    it, a switch borrows the words of its row, and those child texts are not listed twice.
     """
     start = xml.find("<?xml")
     if start == -1:
@@ -110,15 +128,11 @@ def parse_ui_dump(xml: str) -> Screen:
 
     package = ""
     elements: list[Element] = []
-    for node in root.iter("node"):
+
+    def walk(node: ET.Element, row: str, covered: frozenset[str]) -> None:
+        nonlocal package
         if not package:
             package = node.get("package", "")
-        match = _BOUNDS.fullmatch(node.get("bounds", ""))
-        if not match:
-            continue
-        x1, y1, x2, y2 = (int(v) for v in match.groups())
-        if x2 <= x1 or y2 <= y1:
-            continue
         cls = node.get("class", "")
         text = node.get("text", "").strip()
         desc = node.get("content-desc", "").strip()
@@ -126,24 +140,50 @@ def parse_ui_dump(xml: str) -> Screen:
         checkable = _flag(node, "checkable")
         scrollable = _flag(node, "scrollable")
         editable = cls.endswith("EditText")
-        if not (text or desc or clickable or checkable or scrollable or editable):
-            continue
-        if not _flag(node, "enabled") and node.get("enabled") is not None:
-            continue
-        elements.append(
-            Element(
-                id=len(elements) + 1,
-                cls=cls,
-                text=text,
-                desc=desc,
-                resource_id=node.get("resource-id", ""),
-                bounds=(x1, y1, x2, y2),
-                clickable=clickable,
-                editable=editable,
-                scrollable=scrollable,
-                checkable=checkable,
-                checked=_flag(node, "checked"),
-                focused=_flag(node, "focused"),
+        usable = clickable or checkable or scrollable or editable
+
+        hint = ""
+        child_row, child_covered = row, covered
+        if (clickable or checkable) and not (text or desc):
+            inner = _inner_texts(node)
+            if inner:
+                hint = " - ".join(inner)
+                child_row, child_covered = hint, covered | frozenset(inner)
+            else:
+                hint = row
+        elif clickable and (text or desc):
+            child_row = text or desc
+
+        match = _BOUNDS.fullmatch(node.get("bounds", ""))
+        visible = False
+        if match:
+            x1, y1, x2, y2 = (int(v) for v in match.groups())
+            visible = x2 > x1 and y2 > y1
+        enabled = node.get("enabled") is None or _flag(node, "enabled")
+        repeated = not usable and (text or desc) in covered
+        if visible and enabled and not repeated and (text or desc or usable):
+            elements.append(
+                Element(
+                    id=len(elements) + 1,
+                    cls=cls,
+                    text=text,
+                    desc=desc,
+                    resource_id=node.get("resource-id", ""),
+                    bounds=(x1, y1, x2, y2),
+                    clickable=clickable,
+                    editable=editable,
+                    scrollable=scrollable,
+                    checkable=checkable,
+                    checked=_flag(node, "checked"),
+                    focused=_flag(node, "focused"),
+                    hint=hint,
+                )
             )
-        )
+        for child in node:
+            if child.tag == "node":
+                walk(child, child_row, child_covered)
+
+    for top in root:
+        if top.tag == "node":
+            walk(top, "", frozenset())
     return Screen(package=package, elements=tuple(elements))

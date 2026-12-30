@@ -145,3 +145,33 @@ def test_every_job_starts_from_the_home_screen(tmp_path):
     farm.close()
     assert [job.status for job in jobs] == ["done", "done"]
     assert device.log.count("key home") == 2
+
+
+def test_a_job_can_be_sent_to_one_chosen_phone(tmp_path):
+    devices = [SimDevice(serial=f"sim-{i}", delay=0.01) for i in range(3)]
+    farm = make_farm(tmp_path, devices)
+    jobs = [farm.submit("add a note", device="sim-2") for _ in range(3)]
+    assert farm.wait(20)
+    farm.close()
+    assert [job.device for job in jobs] == ["sim-2"] * 3
+    assert [len(device.notes) for device in devices] == [0, 0, 3]
+    assert farm.snapshot()["jobs"][0]["device_name"] == "sim-2"
+
+
+def test_a_chosen_phone_keeps_its_job_through_a_retry(tmp_path):
+    devices = [SimDevice(serial="sim-0"), SimDevice(serial="sim-1", fail_next=1)]
+    farm = make_farm(tmp_path, devices)
+    job = farm.submit("add a note", device="sim-1")
+    assert farm.wait(10)
+    farm.close()
+    assert job.status == "done" and job.attempts == 2 and job.device == "sim-1"
+    assert devices[0].notes == []
+
+
+def test_unknown_phone_is_rejected(tmp_path):
+    import pytest
+
+    farm = make_farm(tmp_path, [SimDevice()])
+    with pytest.raises(ValueError, match="no such phone"):
+        farm.submit("add a note", device="nope")
+    farm.close()

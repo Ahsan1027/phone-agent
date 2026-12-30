@@ -26,6 +26,7 @@ class Job:
     task: str
     status: str = "queued"  # queued, running, waiting_approval, or one of FINAL
     device: str = ""
+    target: str = ""  # serial of the one phone that must run this job; empty means any free phone
     attempts: int = 0
     summary: str = ""
     steps: list[dict[str, Any]] = field(default_factory=list)
@@ -38,7 +39,8 @@ class Job:
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id, "task": self.task, "status": self.status, "device": self.device,
-            "attempts": self.attempts, "summary": self.summary, "steps": self.steps[-40:],
+            "target": self.target, "attempts": self.attempts, "summary": self.summary,
+            "steps": self.steps[-40:],
             "step_count": len(self.steps), "pending": self.pending,
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "created": self.created, "finished": self.finished,
@@ -68,14 +70,17 @@ class Farm:
         self._planner_factory = planner_factory
         self._settle = settle
         self._vision = vision
-        self._queue: queue.Queue[Job] = queue.Queue()
+        self._queue: queue.Queue[Job] = queue.Queue()  # jobs for any free phone
+        self._own = {serial: queue.Queue() for serial in self.devices}  # jobs for one chosen phone
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._counter = 0
         self._closing = threading.Event()
         self._stop = {serial: threading.Event() for serial in self.devices}
         self._decisions: dict[str, tuple[threading.Event, list[bool]]] = {}
-        self._state = {serial: {"status": "idle", "job": "", "errors": 0} for serial in self.devices}
+        self._state = {
+            serial: {"status": "idle", "job": "", "errors": 0, "screenshot": ""} for serial in self.devices
+        }
         self._threads: list[threading.Thread] = []
 
     # ---------- public ----------
@@ -97,16 +102,22 @@ class Farm:
         for thread in self._threads:
             thread.join(timeout=5)
 
-    def submit(self, task: str) -> Job:
+    def submit(self, task: str, device: str | None = None) -> Job:
+        """Add a job. With `device` (a serial) only that phone runs it, else any free phone does."""
         task = task.strip()
         if not task:
             raise ValueError("task is empty")
+        if device and device not in self.devices:
+            raise ValueError(f"no such phone: {device}")
         with self._lock:
             self._counter += 1
-            job = Job(id=f"job-{self._counter:04d}", task=task)
+            job = Job(id=f"job-{self._counter:04d}", task=task, target=device or "")
             self._jobs[job.id] = job
-        self._queue.put(job)
+        self._enqueue(job)
         return job
+
+    def _enqueue(self, job: Job) -> None:
+        (self._own[job.target] if job.target else self._queue).put(job)
 
     def stop_device(self, serial: str) -> None:
         """Stop the job that is running on this phone. The phone then takes the next job."""
@@ -133,10 +144,18 @@ class Farm:
         with self._lock:
             jobs = [job.to_dict() for job in self._jobs.values()]
             devices = [
-                {"serial": serial, "kind": self.devices[serial].kind, **state}
+                {
+                    "serial": serial,
+                    "name": self.devices[serial].name,
+                    "kind": self.devices[serial].kind,
+                    **state,
+                }
                 for serial, state in self._state.items()
             ]
-        return {"devices": devices, "jobs": jobs[::-1], "queued": self._queue.qsize()}
+        for job in jobs:
+            job["device_name"] = self.devices[job["device"]].name if job["device"] else ""
+        queued = self._queue.qsize() + sum(own.qsize() for own in self._own.values())
+        return {"devices": devices, "jobs": jobs[::-1], "queued": queued}
 
     def wait(self, timeout: float = 60.0) -> bool:
         """Block until every job has a final status. Returns False on timeout."""
@@ -154,9 +173,12 @@ class Farm:
         device = self.devices[serial]
         while not self._closing.is_set():
             try:
-                job = self._queue.get(timeout=0.1)
+                job = self._own[serial].get_nowait()  # jobs sent to this phone come first
             except queue.Empty:
-                continue
+                try:
+                    job = self._queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
             self._stop[serial].clear()
             self._run(job, device)
 
@@ -183,6 +205,8 @@ class Farm:
                 log.write(json.dumps(entry) + "\n")
             with self._lock:
                 job.steps.append(entry)
+                if "screenshot" in entry:
+                    self._state[serial]["screenshot"] = entry["screenshot"]  # stays after the job ends
                 job.input_tokens += step.input_tokens
                 job.output_tokens += step.output_tokens
 
@@ -229,7 +253,7 @@ class Farm:
                 job.status = "queued"
                 self._state[serial].update(status="idle", job="")
             time.sleep(min(0.2 * job.attempts, 2.0))
-            self._queue.put(job)  # any free phone may pick it up
+            self._enqueue(job)  # any free phone may pick it up, unless the job names one phone
         else:
             self._finish(job, serial, "failed", f"device error after {job.attempts} attempts: {message}")
 

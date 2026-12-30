@@ -76,3 +76,22 @@ def test_stop_button(setup):
     assert client.post(f"/api/devices/{busy}/stop").json() == {"stopped": busy}
     assert farm.wait(10)
     assert farm.job("job-0001").status in ("stopped", "done")
+
+
+def test_send_a_job_to_one_phone(setup):
+    client, farm = setup
+    assert client.post("/api/jobs", json={"task": "turn on dark theme", "device": "nope"}).status_code == 404
+    client.post("/api/jobs", json={"task": "turn on dark theme", "device": "sim-2"})
+    assert farm.wait(10)
+    state = client.get("/api/state").json()
+    assert state["jobs"][0]["device_name"] == "sim-2"
+    assert state["devices"][1]["name"] == "sim-2"
+
+
+def test_a_phone_keeps_its_last_picture_after_the_job_ends(setup):
+    client, farm = setup
+    client.post("/api/jobs", json={"task": "turn on dark theme", "device": "sim-1"})
+    assert farm.wait(10)
+    first, second = client.get("/api/state").json()["devices"]
+    assert first["status"] == "idle" and first["screenshot"] == "job-0001/step-003.svg"
+    assert second["screenshot"] == ""
